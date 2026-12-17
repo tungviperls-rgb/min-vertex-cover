@@ -1,127 +1,191 @@
 import os
 import sys
+
 sys.setrecursionlimit(10000)
 
+BIT = [1 << i for i in range(64)]
 
-def bipartite_cover(a, n):
-    color = [-1] * n
-    for s in range(n):
-        if color[s] >= 0:
+
+def bipartite_cover(a, n, degs):
+    """Exact minimum vertex cover if the graph is bipartite (Koenig's
+    theorem: size of a maximum matching), else a negative code
+    -(seen + 1) where `seen` is how many vertices had been coloured
+    before the odd cycle was found.  A late conflict means the graph is
+    nearly bipartite, which the caller uses to pick its next strategy.
+
+    Colouring is a bitmask BFS: each layer's neighbour set is one OR of
+    adjacency masks per frontier vertex, instead of walking every edge.
+    Matching starts from a greedy pass over the smaller colour class
+    (lowest degree first, one AND against the still-free mask per
+    vertex) and only the vertices greedy left unmatched run Kuhn
+    augmenting-path searches, so structured bipartite graphs (grids,
+    circulants, complete bipartite) usually finish in the greedy pass.
+    """
+    black = 0
+    white = 0
+    rest = (1 << n) - 1
+    seen_total = 0
+    while rest:
+        b = rest & -rest
+        if not a[b.bit_length() - 1]:
+            rest ^= b
+            seen_total += 1
             continue
-        color[s] = 0
-        stack = [s]
-        while stack:
-            v = stack.pop()
-            nb = a[v]
-            while nb:
-                b = nb & -nb
-                u = b.bit_length() - 1
-                nb ^= b
-                if color[u] < 0:
-                    color[u] = color[v] ^ 1
-                    stack.append(u)
-                elif color[u] == color[v]:
-                    return -1
-    match_r = [-1] * n
+        frontier = b
+        layer = b
+        comp_seen = b
+        is_black = True
+        while frontier:
+            union = 0
+            f = frontier
+            while f:
+                bb = f & -f
+                union |= a[bb.bit_length() - 1]
+                f ^= bb
+            if union & layer:
+                return -(seen_total + comp_seen.bit_count() + 1)
+            if is_black:
+                black |= layer
+            else:
+                white |= layer
+            nxt = union & ~comp_seen
+            comp_seen |= nxt
+            frontier = nxt
+            layer = nxt
+            is_black = not is_black
+        seen_total += comp_seen.bit_count()
+        rest &= ~comp_seen
 
-    def try_k(u, seen):
+    if black.bit_count() <= white.bit_count():
+        left_mask, free = black, white
+    else:
+        left_mask, free = white, black
+    left = []
+    q = left_mask
+    while q:
+        b = q & -q
+        left.append(b.bit_length() - 1)
+        q ^= b
+    left.sort(key=degs.__getitem__)
+
+    match_r = [-1] * n
+    match_l = [-1] * n
+    total = 0
+    for u in left:
+        cand = a[u] & free
+        if cand:
+            b = cand & -cand
+            v = b.bit_length() - 1
+            match_r[v] = u
+            match_l[u] = v
+            total += 1
+            free ^= b
+    if total == len(left) or not free:
+        return total
+
+    seen = [0] * n
+    stamp = 0
+
+    def try_k(u):
         nb = a[u]
         while nb:
             b = nb & -nb
             v = b.bit_length() - 1
             nb ^= b
-            if seen[v]:
+            if seen[v] == stamp:
                 continue
-            seen[v] = 1
-            if match_r[v] < 0 or try_k(match_r[v], seen):
+            seen[v] = stamp
+            w = match_r[v]
+            if w < 0 or try_k(w):
                 match_r[v] = u
+                match_l[u] = v
                 return 1
         return 0
 
-    total = 0
-    for u in range(n):
-        if color[u] == 0:
-            total += try_k(u, bytearray(n))
+    for u in left:
+        if match_l[u] < 0:
+            stamp += 1
+            total += try_k(u)
     return total
 
 
 def max_clique_size(a, n):
-    # Tomita MCQ branch and bound with greedy coloring, bitmask candidate set.
-    best = [0]
+    """Tomita-style branch and bound on bitmask candidate sets.
+
+    Greedy colouring of the candidate set is inlined and packs each
+    (colour, vertex) pair into one small int, so a node allocates a
+    single list.  `best` is a plain local read/written via nonlocal.
+    """
+    full = (1 << n) - 1
+    # First-fit greedy clique seed for an initial lower bound.  On
+    # regular/circulant complements this already meets the colouring
+    # bound, and the search below returns after one root colouring.
+    p = full
+    best = 0
+    while p:
+        b = p & -p
+        best += 1
+        p &= a[b.bit_length() - 1]
 
     def expand(size, p):
-        # Greedy colouring of the candidate set, inlined: vertices sharing
-        # a colour form an independent set, so the colour number bounds
-        # how much any clique below this node can still grow.
-        order = []
-        colors = []
+        nonlocal best
+        packed = []
+        append = packed.append
         uncolored = p
         color = 0
-        append_o = order.append
-        append_c = colors.append
         while uncolored:
             color += 1
             avail = uncolored
+            c6 = color << 6
             while avail:
                 b = avail & -avail
                 v = b.bit_length() - 1
-                append_o(v)
-                append_c(color)
+                append(c6 | v)
                 uncolored ^= b
-                avail &= ~b & ~a[v]
-        for i in range(len(order) - 1, -1, -1):
-            if size + colors[i] <= best[0]:
+                avail &= ~(b | a[v])
+        for i in range(len(packed) - 1, -1, -1):
+            pk = packed[i]
+            if size + (pk >> 6) <= best:
                 return
-            v = order[i]
+            v = pk & 63
             new_p = p & a[v]
             if new_p:
                 expand(size + 1, new_p)
-            elif size + 1 > best[0]:
-                best[0] = size + 1
-            p &= ~(1 << v)
+            elif size + 1 > best:
+                best = size + 1
+            p ^= BIT[v]
 
-    # First-fit greedy clique seed for an initial lower bound.
-    p = (1 << n) - 1
-    seed = 0
-    while p:
-        b = p & -p
-        seed += 1
-        p &= a[b.bit_length() - 1]
-    best[0] = seed
-    expand(0, (1 << n) - 1)
-    return best[0]
+    expand(0, full)
+    return best
 
 
-def mvc_branch(a, n):
+def mvc_branch(a, n, degs):
+    """Branch and bound directly on the cover, for very sparse graphs.
+
+    Reductions: isolated vertices drop out, a leaf forces its neighbour
+    in.  Lower bound: greedy maximal matching.  Branch on a max-degree
+    vertex: take it, or take all its neighbours.  The initial upper
+    bound is a greedy cover in static degree order -- recomputing a
+    dynamic max-degree greedy costs O(n^2) popcounts and bought no
+    better bound in measurements, it only dominated the runtime.
+    """
     full = (1 << n) - 1
-    # Greedy upper bound: repeatedly take a max-degree vertex.
-    mask = full
-    ub = 0
-    while True:
-        bv, bd = -1, 0
-        q = mask
-        while q:
-            b = q & -q
-            v = b.bit_length() - 1
-            q ^= b
-            d = (a[v] & mask).bit_count()
-            if d > bd:
-                bd, bv = d, v
-        if bd == 0:
-            break
-        ub += 1
-        mask &= ~(1 << bv)
-    best = [ub]
+    rem = full
+    best = 0
+    for v in sorted(range(n), key=degs.__getitem__, reverse=True):
+        if a[v] & rem:
+            best += 1
+            rem &= ~BIT[v]
     memo = {}
 
     def rec(mask, chosen):
-        # Reductions: isolated vertices drop out; a leaf forces its neighbour in.
+        nonlocal best
         while True:
             if not mask:
-                if chosen < best[0]:
-                    best[0] = chosen
+                if chosen < best:
+                    best = chosen
                 return
-            if chosen >= best[0]:
+            if chosen >= best:
                 return
             forced = 0
             q = mask
@@ -141,7 +205,7 @@ def mvc_branch(a, n):
                     break
             if forced:
                 chosen += 1
-                if chosen >= best[0]:
+                if chosen >= best:
                     return
                 mask &= ~forced
                 continue
@@ -151,7 +215,6 @@ def mvc_branch(a, n):
         if prev is not None and prev <= chosen:
             return
         memo[mask] = chosen
-        # Lower bound: greedy maximal matching.
         lb = 0
         q = mask
         while q:
@@ -164,10 +227,10 @@ def mvc_branch(a, n):
                 q &= ~(nb & -nb)
             else:
                 q ^= b
-        if chosen + lb >= best[0]:
+        if chosen + lb >= best:
             return
-        # Branch on a max-degree vertex: take it, or take all its neighbours.
-        bv, bd = -1, -1
+        bv = -1
+        bd = -1
         q = mask
         while q:
             b = q & -q
@@ -175,57 +238,103 @@ def mvc_branch(a, n):
             q ^= b
             d = (a[v] & mask).bit_count()
             if d > bd:
-                bd, bv = d, v
-        rec(mask & ~(1 << bv), chosen + 1)
+                bd = d
+                bv = v
+        rec(mask & ~BIT[bv], chosen + 1)
         nb = a[bv] & mask
         rec(mask & ~nb, chosen + nb.bit_count())
 
     rec(full, 0)
-    return best[0]
+    return best
 
 
 def solve_component(a, n):
     if n == 1:
         return 0
-    edges = 0
-    for v in range(n):
-        edges += a[v].bit_count()
-    edges //= 2
+    degs = [x.bit_count() for x in a]
+    edges = sum(degs) // 2
     if edges == 0:
         return 0
-    if edges <= 3 * n:
-        bc = bipartite_cover(a, n)
+
+    # Bipartite attempt: with bitmask colouring + greedy matching it is
+    # cheaper than the clique search on every bipartite family we
+    # measured up to average degree 12, and it fails within a few BFS
+    # layers on random non-bipartite graphs, so the attempt is nearly
+    # free there.  Denser graphs go straight to the clique search,
+    # whose complement is then sparse.
+    conflict_seen = 0
+    if edges <= 6 * n:
+        bc = bipartite_cover(a, n, degs)
         if bc >= 0:
             return bc
-    # Minimum cover = n - maximum independent set, and an independent set
-    # in G is a clique in the complement. The colouring bound of the clique
-    # search stays strong well into sparse territory (regular and circulant
-    # graphs included), so only very sparse components use cover branching.
-    if edges * 2 >= 3 * n:
-        full = (1 << n) - 1
-        comp = [full & ~a[v] & ~(1 << v) for v in range(n)]
+        conflict_seen = -bc - 1
+
+    spread = max(degs) - min(degs)
+    early_conflict = conflict_seen * 5 <= 3 * n
+
+    # Very sparse, uneven-degree graphs: cover branching with leaf
+    # reductions beats both clique variants measured.  Regular sparse
+    # graphs (small spread) and nearly-bipartite ones (late conflict)
+    # are exceptions and fall through to the clique search.
+    if edges * 10 <= 21 * n and spread >= 4 and early_conflict:
+        return mvc_branch(a, n, degs)
+
+    # Minimum cover = n - maximum independent set = n - maximum clique
+    # of the complement.  For sparse-to-medium graphs whose degrees are
+    # uneven (random graphs), relabelling vertices by ascending degree
+    # makes the colouring inside the clique search pick high-degree
+    # complement vertices first, which tightens the bound a lot; the
+    # relabel only walks the original (sparse) adjacency.  Regular
+    # graphs gain nothing from relabelling, nearly-bipartite graphs
+    # (late colouring conflict) are hurt by it, and dense graphs would
+    # pay more to relabel than the search saves, so those keep the
+    # original labelling.
+    full = (1 << n) - 1
+    if (
+        n >= 12
+        and edges * 4 <= 21 * n
+        and spread >= 5
+        and early_conflict
+    ):
+        order = sorted(range(n), key=degs.__getitem__)
+        pos = [0] * n
+        for i, v in enumerate(order):
+            pos[v] = i
+        comp = [0] * n
+        for i, v in enumerate(order):
+            m = 0
+            nb = a[v]
+            while nb:
+                b = nb & -nb
+                m |= BIT[pos[b.bit_length() - 1]]
+                nb ^= b
+            comp[i] = full & ~m & ~BIT[i]
         return n - max_clique_size(comp, n)
-    return mvc_branch(a, n)
+
+    comp = [full & ~a[v] & ~BIT[v] for v in range(n)]
+    return n - max_clique_size(comp, n)
 
 
 def solve_graph(adj, n):
     active = 0
     for v in range(n):
         if adj[v]:
-            active |= 1 << v
+            active |= BIT[v]
     total = 0
     while active:
-        # Extract one connected component.
+        # Extract one connected component by bitmask frontier expansion.
         seed = active & -active
         comp = seed
         frontier = seed
         while frontier:
-            b = frontier & -frontier
-            v = b.bit_length() - 1
-            frontier ^= b
-            new = adj[v] & active & ~comp
-            comp |= new
-            frontier |= new
+            union = 0
+            f = frontier
+            while f:
+                b = f & -f
+                union |= adj[b.bit_length() - 1]
+                f ^= b
+            frontier = union & active & ~comp
+            comp |= frontier
         active &= ~comp
         if comp == (1 << n) - 1:
             total += solve_component(adj, n)
@@ -236,14 +345,16 @@ def solve_graph(adj, n):
             b = q & -q
             verts.append(b.bit_length() - 1)
             q ^= b
-        idx = {v: i for i, v in enumerate(verts)}
+        pos = [-1] * n
+        for i, v in enumerate(verts):
+            pos[v] = i
         a = []
         for v in verts:
             m = 0
             nb = adj[v] & comp
             while nb:
                 b = nb & -nb
-                m |= 1 << idx[b.bit_length() - 1]
+                m |= BIT[pos[b.bit_length() - 1]]
                 nb ^= b
             a.append(m)
         total += solve_component(a, len(verts))
@@ -262,14 +373,22 @@ def run(data):
         m = nums[pos + 1]
         pos += 2
         adj = [0] * n
-        for _ in range(m):
-            u = nums[pos]
-            v = nums[pos + 1]
-            pos += 2
+        loops = 0
+        seg = nums[pos:pos + 2 * m]
+        pos += 2 * m
+        for u, v in zip(seg[0::2], seg[1::2]):
             if u != v:
-                adj[u] |= 1 << v
-                adj[v] |= 1 << u
-        out.append(str(solve_graph(adj, n)))
+                adj[u] |= BIT[v]
+                adj[v] |= BIT[u]
+            else:
+                loops |= BIT[u]
+        ans = 0
+        if loops:
+            # A self-loop forces its vertex into every cover.
+            ans = loops.bit_count()
+            for v in range(n):
+                adj[v] &= ~loops
+        out.append(str(ans + solve_graph(adj, n)))
     return "\n".join(out) + "\n"
 
 
