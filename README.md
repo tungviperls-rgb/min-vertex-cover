@@ -11,8 +11,9 @@ each graph a line `N M` followed by `M` lines `u v` (0-based vertices).
 ## Algorithm
 
 Each graph is split into connected components (bitmask frontier
-expansion), and each component is dispatched by density and degree
-spread to the cheapest exact engine measured for its family:
+expansion; a two-vertex component answers immediately), and each
+component is dispatched by density and degree spread to the cheapest
+exact engine measured for its family:
 
 - **Bipartite components** (average degree ≤ 12): bitmask-BFS 2-colouring,
   then a maximum matching (greedy pass over the smaller colour class,
@@ -21,19 +22,28 @@ spread to the cheapest exact engine measured for its family:
   colouring attempt fails within a few BFS layers on random
   non-bipartite graphs, so trying it is nearly free; how late the
   odd-cycle conflict appears also flags nearly-bipartite graphs.
-- **Very sparse, uneven-degree components**: branch and bound directly
-  on the cover — leaf/isolated reductions, greedy maximal-matching
-  lower bound, static degree-order greedy upper bound, branch on a
-  max-degree vertex (take it, or take all its neighbours), memoised
-  on the remaining-vertex mask.
+- **Sparse regular-ish components** (average degree ≤ ~3.2: cubic
+  graphs, odd cycles): branch and bound with degree-2 folding — a
+  degree-2 vertex with non-adjacent neighbours merges with them into
+  one vertex at a cost of exactly one cover vertex — plus leaf
+  reductions, a greedy maximal-matching lower bound, memoisation
+  before the first fold, and an initial upper bound of `N` minus a
+  greedy min-degree independent set (near-optimal on regular graphs,
+  where a static degree-order greedy cover is far off). Folding is
+  deliberately not used at degree 4, where it rarely fires and the
+  branch tree explodes.
+- **Very sparse, uneven-degree components**: plain cover branch and
+  bound — leaf/isolated reductions, matching lower bound, branch on a
+  max-degree vertex (take it, or take all its neighbours).
 - **Everything else**: minimum cover = `N − α(G)`, and `α(G)` is a
-  maximum clique in the complement, solved with a Tomita-style
-  branch and bound over bitmask candidate sets with greedy-colouring
-  bounds packed into single ints. Sparse-to-medium uneven-degree
-  graphs are first relabelled by ascending degree, which makes the
-  colouring pick high-degree complement vertices first and tightens
-  the bound substantially; regular, nearly-bipartite, and dense
-  graphs keep their original labelling.
+  maximum clique in the complement, solved with a Tomita-style branch
+  and bound over bitmask candidate sets with greedy-colouring bounds
+  packed into single ints. Sparse-to-medium uneven-degree graphs are
+  first relabelled by ascending degree, which makes the colouring pick
+  high-degree complement vertices first and tightens the bound
+  substantially; regular, nearly-bipartite, and dense graphs keep
+  their original labelling. Complete graphs answer `N − 1` directly,
+  and self-loop vertices are forced into the cover and removed.
 
 All adjacency is stored as Python int bitmasks; only the standard
 library is used, and there is no network access.
